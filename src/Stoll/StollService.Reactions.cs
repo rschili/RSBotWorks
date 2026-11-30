@@ -3,7 +3,6 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using RSBotWorks;
 using RSBotWorks.SaneAI;
-using RSFlowControl;
 
 namespace Stoll;
 
@@ -62,7 +61,7 @@ public partial class StollService
         """;
 
     /// <summary>Greeting → random food/drink reaction. Purely local, the message never leaves the bot.</summary>
-    private async Task HandleGreetingReactionAsync(RSMatrix.Models.ReceivedTextMessage message, string sanitizedMessage)
+    private async Task HandleGreetingReactionAsync(RSMatrix.Models.Message message, string sanitizedMessage)
     {
         if (!GreetingKeywords.Contains(sanitizedMessage.Trim()))
             return;
@@ -83,7 +82,7 @@ public partial class StollService
     /// that do not address him — sending those to the LLM violates the consent model. Kept as plumbing for a future
     /// consent-compatible use (e.g. reacting instead of answering to messages that do address him).
     /// </summary>
-    private async Task HandleAiReactionAsync(RSMatrix.Models.ReceivedTextMessage message, JoinedTextChannel<string> cachedChannel, string sanitizedMessage)
+    private async Task HandleAiReactionAsync(RSMatrix.Models.Message message, JoinedTextChannel<string> cachedChannel, string sanitizedMessage)
     {
         // Probability ramp — most messages get no reaction
         if (!EmojiProbabilityRamp.Check())

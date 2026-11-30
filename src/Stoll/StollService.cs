@@ -12,7 +12,6 @@ using RSBotWorks.Plugins;
 using RSBotWorks.SaneAI;
 using RSBotWorks.UniversalAI;
 using RSMatrix;
-using RSMatrix.Http;
 using RSMatrix.Models;
 
 namespace Stoll;
@@ -37,12 +36,12 @@ public partial class StollService
     private ILogger MatrixLogger { get; init; }
     private string MatrixUserId { get; init; }
     private string MatrixPassword { get; init; }
-    private IHttpClientFactory HttpClientFactory { get; init; }
+    private string MatrixSessionDirectory { get; init; }
     private OpenRouterClient AiClient { get; init; }
 
     public bool IsRunning => _client != null;
 
-    private MatrixTextClient? _client;
+    private MatrixClient? _client;
 
     private ChannelUserCache<string> Cache { get; set; } = new();
 
@@ -116,14 +115,15 @@ public partial class StollService
         - Kalte Fusion
         """;
 
-    public StollService(ILoggerFactory loggerFactory, string matrixUserId, string matrixPassword, IHttpClientFactory httpClientFactory, OpenRouterClient aiClient, List<LocalFunction>? localFunctions)
+    public StollService(ILoggerFactory loggerFactory, string matrixUserId, string matrixPassword, string matrixSessionDirectory, IHttpClientFactory httpClientFactory, OpenRouterClient aiClient, List<LocalFunction>? localFunctions)
     {
         ArgumentNullException.ThrowIfNull(loggerFactory);
         Logger = loggerFactory.CreateLogger<StollService>();
         MatrixLogger = loggerFactory.CreateLogger($"{typeof(StollService).FullName}.Matrix");
         MatrixUserId = matrixUserId ?? throw new ArgumentNullException(nameof(matrixUserId));
         MatrixPassword = matrixPassword ?? throw new ArgumentNullException(nameof(matrixPassword));
-        HttpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
+        MatrixSessionDirectory = matrixSessionDirectory ?? throw new ArgumentNullException(nameof(matrixSessionDirectory));
+        ArgumentNullException.ThrowIfNull(httpClientFactory);
         AiClient = aiClient ?? throw new ArgumentNullException(nameof(aiClient));
         LocalFunctions = localFunctions;
         ToolMap = (localFunctions ?? []).ToDictionary(f => f.Name);
@@ -150,83 +150,84 @@ public partial class StollService
     private DateTimeOffset ConnectedAt { get; set; } = DateTimeOffset.MinValue;
     public async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        const int maxRetries = 10;
-        var retryCount = 0;
-        var stableConnectionTime = TimeSpan.FromMinutes(5);
         if (IsRunning)
         {
             Logger.LogError("Matrix worker service is already running.");
             return;
         }
 
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            // Cancel the old sync even if message consumption fails unexpectedly.
-            using var connectionLifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            long? connectedTimestamp = null;
-            TimeSpan delay;
-            try
-            {
-                Logger.LogWarning("Attempting to connect to Matrix...");
-                _client = await MatrixTextClient.ConnectAsync(MatrixUserId, MatrixPassword, "MatrixBot-342",
-                    HttpClientFactory, connectionLifetime.Token, MatrixLogger);
+            // Once connected, RSMatrix retries transient failures and logs in again after a soft logout.
+            Logger.LogWarning("Connecting to Matrix...");
+            await using var client = await ConnectAsync(stoppingToken).ConfigureAwait(false);
+            _client = client;
+            ConnectedAt = DateTimeOffset.Now;
+            Logger.LogWarning("Connected to Matrix successfully.");
 
-                Logger.LogWarning("Connected to Matrix successfully.");
-                ConnectedAt = DateTimeOffset.Now;
-                connectedTimestamp = Stopwatch.GetTimestamp();
-
-                // RSMatrix recovers transient sync failures within this session.
-                await foreach (var message in _client.Messages.ReadAllAsync(stoppingToken))
-                    await MessageReceivedAsync(message).ConfigureAwait(false);
-
-                Logger.LogInformation("Matrix sync has ended.");
-                break;
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            await foreach (var update in client.Updates.ReadAllAsync(stoppingToken).ConfigureAwait(false))
             {
-                break;
-            }
-            catch (Exception ex)
-            {
-                if (!MatrixReconnectPolicy.ShouldRetry(ex, stoppingToken))
+                switch (update)
                 {
-                    Logger.LogError(ex, "Terminal Matrix error. Stopping rather than repeatedly logging in.");
-                    break;
+                    case NewMessage { Message: { Kind: MessageKind.Text or MessageKind.Notice } message }:
+                        await MessageReceivedAsync(message).ConfigureAwait(false);
+                        break;
+                    case ConnectionChanged { IsOnline: false } lost:
+                        Logger.LogWarning(lost.Error, "Lost the connection to Matrix, retrying...");
+                        break;
+                    case ConnectionChanged:
+                        Logger.LogWarning("Reconnected to Matrix.");
+                        break;
+                    case ClientIssue issue:
+                        Logger.LogWarning(issue.Exception, "Matrix client issue: {Issue}", issue);
+                        break;
                 }
-
-                // A login followed immediately by a sync failure is not a stable
-                // connection and must not reset the retry budget/backoff.
-                if (connectedTimestamp is { } started && Stopwatch.GetElapsedTime(started) >= stableConnectionTime)
-                    retryCount = 0;
-
-                if (retryCount >= maxRetries)
-                {
-                    Logger.LogError(ex, "Maximum number of retries reached. Stopping Matrix worker service.");
-                    break;
-                }
-                delay = MatrixReconnectPolicy.GetDelay(retryCount, (ex as MatrixResponseException)?.RetryAfter);
-                retryCount++;
-                Logger.LogWarning(ex, "Reconnecting to Matrix in {Delay}s (Attempt {RetryCount}/{MaxRetries})...",
-                    delay.TotalSeconds, retryCount, maxRetries);
-            }
-            finally
-            {
-                await connectionLifetime.CancelAsync().ConfigureAwait(false);
-                _client = null;
             }
 
-            try
-            {
-                await MatrixReconnectPolicy.DelayAsync(delay, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
+            Logger.LogInformation("Matrix sync has ended.");
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Terminal Matrix error. Stopping Matrix worker service.");
+        }
+        finally
+        {
+            _client = null;
         }
     }
 
-    private async Task MessageReceivedAsync(ReceivedTextMessage message)
+    private const string MatrixDeviceId = "MatrixBot-342";
+
+    /// <summary>Resumes the stored session, or logs in if there is none or the server has ended it.</summary>
+    private async Task<MatrixClient> ConnectAsync(CancellationToken cancellationToken)
+    {
+        var session = MatrixClient.GetStoredSession(MatrixSessionDirectory, MatrixUserId);
+        if (session != null)
+        {
+            Logger.LogWarning("Resuming the stored Matrix session of device {DeviceId} from {SessionDirectory}.",
+                session.DeviceId, MatrixSessionDirectory);
+            try
+            {
+                return await MatrixClient.ResumeAsync(session, cancellationToken, password: MatrixPassword,
+                    logger: MatrixLogger, optionalUpdates: OptionalUpdates.None).ConfigureAwait(false);
+            }
+            catch (SessionEndedException ex)
+            {
+                Logger.LogWarning(ex, "The server has ended the stored Matrix session.");
+            }
+        }
+        else
+            Logger.LogWarning("No stored Matrix session in {SessionDirectory}.", MatrixSessionDirectory);
+
+        Logger.LogWarning("Logging in to Matrix with device {DeviceId}.", MatrixDeviceId);
+        return await MatrixClient.LoginAsync(MatrixUserId, MatrixPassword, cancellationToken, deviceId: MatrixDeviceId,
+            storeDirectory: MatrixSessionDirectory, logger: MatrixLogger, optionalUpdates: OptionalUpdates.None).ConfigureAwait(false);
+    }
+
+    private async Task MessageReceivedAsync(Message message)
     {
         if (!IsRunning)
             return;
@@ -247,7 +248,7 @@ public partial class StollService
                 Logger.LogWarning("Processing high latency message (age: {Age}s)", age.TotalSeconds);
             }
 
-            if (message.ThreadId != null) // ignore messages in threads for now
+            if (message.ThreadRootId != null) // ignore messages in threads for now
                 return;
 
             var cachedChannel = TextChannels.FirstOrDefault(c => c.Id == message.Room.RoomId.Full);
@@ -266,9 +267,8 @@ public partial class StollService
             if (sanitizedMessage.Length > 1000)
                 sanitizedMessage = sanitizedMessage[..1000];
 
-            var isFromSelf = message.Sender.User.UserId.Full == _client!.CurrentUser.Full;
             // The bot should never respond to itself.
-            if (isFromSelf)
+            if (message.IsOwn)
                 return;
 
             if (sanitizedMessage.StartsWith("!fefe", StringComparison.OrdinalIgnoreCase))
@@ -276,7 +276,7 @@ public partial class StollService
                 var fefePost = await GetFefePost();
                 var html = Markdown.ToHtml(fefePost);
                 StoreMessageHistory(cachedChannel.Id, cachedUser.SanitizedName, sanitizedMessage, message.Timestamp, fefePost);
-                await message.SendHtmlResponseAsync(fefePost, html, isReply: false).ConfigureAwait(false);
+                await message.Room.SendMessageAsync(fefePost, html).ConfigureAwait(false);
                 return;
             }
 
@@ -295,9 +295,9 @@ public partial class StollService
         }
     }
 
-    public async Task RespondToMessage(ReceivedTextMessage message, JoinedTextChannel<string> channel, string sanitizedMessage, ChannelUser<string> author)
+    public async Task RespondToMessage(Message message, JoinedTextChannel<string> channel, string sanitizedMessage, ChannelUser<string> author)
     {
-        await message.Room.SendTypingNotificationAsync(4000).ConfigureAwait(false);
+        await message.Room.SetTypingAsync(true).ConfigureAwait(false);
 
         string instruction = DEFAULT_INSTRUCTION;
         var composer = ChatTemplate.Fork()
@@ -349,20 +349,15 @@ public partial class StollService
             response = HandleMentions(response, channel, mentions).Trim();
 
             // Only convert to HTML if the response contains markdown formatting
-            if (LooksLikeMarkdown(response))
-            {
-                var html = Markdown.ToHtml(response);
-                await message.SendHtmlResponseAsync(response, html, isReply: false, mentions: mentions).ConfigureAwait(false);
-            }
-            else
-                await message.SendResponseAsync(response, isReply: false, mentions: mentions).ConfigureAwait(false);
+            var html = LooksLikeMarkdown(response) ? Markdown.ToHtml(response) : null;
+            await message.Room.SendMessageAsync(response, html, mentions: mentions).ConfigureAwait(false);
         }
         catch (System.Net.Http.HttpRequestException ex)
         {
             Logger.LogError(ex, "[Chat] HTTP error during AI call: {ExceptionMessage}. Input: {Message}",
                 ex.Message, sanitizedMessage.Length > 100 ? sanitizedMessage[..100] : sanitizedMessage);
             var code = ex.StatusCode.HasValue ? $" (HTTP {(int)ex.StatusCode.Value})" : "";
-            await message.SendResponseAsync($"Sorry, geht gerade nicht{code}.", isReply: true).ConfigureAwait(false);
+            await message.ReplyAsync($"Sorry, geht gerade nicht{code}.").ConfigureAwait(false);
         }
         catch (OpenRouterApiException ex)
         {
@@ -372,13 +367,13 @@ public partial class StollService
                 ex.StatusCode, ex.ErrorCode, ex.Message, Encoding.UTF8.GetByteCount(ex.Request.Body ?? ""),
                 ex.ErrorBody.Length > MaxDiagnosticResponseChars, DiagnosticResponseExcerpt(ex.ErrorBody));
             var errorCode = ex.ErrorCode.HasValue ? $" ({ex.ErrorCode})" : "";
-            await message.SendResponseAsync($"Sorry, geht gerade nicht{errorCode}.", isReply: true).ConfigureAwait(false);
+            await message.ReplyAsync($"Sorry, geht gerade nicht{errorCode}.").ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "[Chat] Error during AI call ({ExceptionType}): {ExceptionMessage}. Input: {Message}",
                 ex.GetType().Name, ex.Message, sanitizedMessage.Length > 100 ? sanitizedMessage[..100] : sanitizedMessage);
-            await message.SendResponseAsync("Sorry, geht gerade nicht.", isReply: true).ConfigureAwait(false);
+            await message.ReplyAsync("Sorry, geht gerade nicht.").ConfigureAwait(false);
         }
     }
 
@@ -473,14 +468,21 @@ public partial class StollService
 
     private static ChannelUser<string> GenerateChannelUser(RoomUser user)
     {
-        var displayName = user.GetDisplayName();
+        var displayName = GetName(user);
         return new ChannelUser<string>(user.User.UserId.Full, displayName, SanitizeName(displayName));
     }
 
-    private string? SanitizeMessage(ReceivedTextMessage message, JoinedTextChannel<string> cachedChannel, out bool isCurrentUserMentioned)
+    /// <summary>
+    /// The room name, else the profile name, else the localpart. RoomUser.DisplayName appends the full user ID when two
+    /// members share a name, and full IDs must not reach the LLM.
+    /// </summary>
+    private static string GetName(RoomUser user)
+        => string.IsNullOrWhiteSpace(user.RoomName) ? user.User.DisplayName : user.RoomName;
+
+    private string? SanitizeMessage(Message message, JoinedTextChannel<string> cachedChannel, out bool isCurrentUserMentioned)
     {
         isCurrentUserMentioned = false;
-        if (message == null || message.Body == null)
+        if (string.IsNullOrEmpty(message.Body))
             return null;
 
         string text = message.Body;
@@ -493,9 +495,9 @@ public partial class StollService
 
         // Resolve Matrix IDs to names: known chat participants first, then the room's member list.
         // Not added to the user cache, so Stoll cannot ping people just because someone else mentioned them.
-        text = ReplaceMatrixMentions(text, _client!.CurrentUser.Full, userId =>
+        text = ReplaceMatrixMentions(text, _client!.CurrentUser.UserId.Full, userId =>
             cachedChannel.GetUser(userId)?.SanitizedName
-            ?? (message.Room.Users.TryGetValue(userId, out var roomUser) ? SanitizeName(roomUser.GetDisplayName()) : null),
+            ?? (message.Room.Users.TryGetValue(userId, out var roomUser) ? SanitizeName(GetName(roomUser)) : null),
             out isCurrentUserMentioned);
 
         // Remove markdown style quotes
@@ -533,9 +535,9 @@ public partial class StollService
     private static string SanitizeName(string name)
         => NameSanitizer.IsValidName(name) ? name : NameSanitizer.SanitizeName(name);
 
-    private bool ShouldRespond(ReceivedTextMessage message, string channelId, string sanitizedMessage, ChannelUser<string> author, bool isCurrentUserMentionedInBody)
+    private bool ShouldRespond(Message message, string channelId, string sanitizedMessage, ChannelUser<string> author, bool isCurrentUserMentionedInBody)
     {
-        if (!Regex.IsMatch(sanitizedMessage, @"\bStoll\b", RegexOptions.IgnoreCase) && !isCurrentUserMentionedInBody && !IsInMentions(message.Mentions, _client!.CurrentUser.Full))
+        if (!Regex.IsMatch(sanitizedMessage, @"\bStoll\b", RegexOptions.IgnoreCase) && !isCurrentUserMentionedInBody && !IsInMentions(message.Mentions))
         {
             IncrementHiddenCount(channelId);
             return false;
@@ -559,17 +561,8 @@ public partial class StollService
         return true;
     }
 
-    private bool IsInMentions(List<RoomUser>? mentions, string fullUserId)
-    {
-        if (mentions == null)
-            return false;
-        foreach (var mention in mentions)
-        {
-            if (mention.User.UserId.Full.Equals(_client!.CurrentUser.Full, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
-    }
+    private bool IsInMentions(IReadOnlyList<RoomUser> mentions)
+        => mentions.Any(mention => mention.User.UserId.Full.Equals(_client!.CurrentUser.UserId.Full, StringComparison.OrdinalIgnoreCase));
 
     private string HandleMentions(string response, JoinedTextChannel<string> cachedChannel, IList<MatrixId> mentions)
     {

@@ -398,3 +398,12 @@ FodyWeavers.xsd
 # JetBrains Rider
 *.sln.iml
 .env
+
+temp/
+
+# AI instructions
+AGENTS.md
+CLAUDE.md
+.pi/
+.claude/
+.ignore
