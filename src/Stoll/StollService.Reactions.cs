@@ -61,7 +61,8 @@ public partial class StollService
         """;
 
     /// <summary>Greeting → random food/drink reaction. Purely local, the message never leaves the bot.</summary>
-    private async Task HandleGreetingReactionAsync(RSMatrix.Models.Message message, string sanitizedMessage)
+    private async Task HandleGreetingReactionAsync(RSMatrix.Models.Message message, string sanitizedMessage,
+        CancellationToken cancellationToken = default)
     {
         if (!GreetingKeywords.Contains(sanitizedMessage.Trim()))
             return;
@@ -69,7 +70,11 @@ public partial class StollService
         var emoji = GreetingReactions[Random.Shared.Next(GreetingReactions.Length)];
         try
         {
-            await message.SendReactionAsync(emoji).ConfigureAwait(false);
+            await message.SendReactionAsync(emoji, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

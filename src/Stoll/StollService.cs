@@ -170,7 +170,18 @@ public partial class StollService
                 switch (update)
                 {
                     case NewMessage { Message: { Kind: MessageKind.Text or MessageKind.Notice } message }:
-                        await MessageReceivedAsync(message).ConfigureAwait(false);
+                        await MessageReceivedAsync(message, stoppingToken).ConfigureAwait(false);
+                        break;
+                    case NewMessage { Message: { Kind: MessageKind.ServerNotice } notice }:
+                        Logger.LogWarning("Matrix server notice ({Type}): {Body}", notice.ServerNotice?.Type, notice.Body);
+                        break;
+                    case RoomChanged { Room: { ReplacementRoomId: not null, IsReplaced: false } room, Change: RoomChange.Replaced }:
+                        Logger.LogWarning("Matrix room {Room} ({RoomId}) was upgraded to {ReplacementRoomId}.",
+                            room.DisplayName, room.RoomId.Full, room.ReplacementRoomId.Full);
+                        break;
+                    case Request { Value: RoomInvite invite }:
+                        Logger.LogInformation("Received Matrix room invite to {Room} ({RoomId}) from {Sender}.",
+                            invite.DisplayName, invite.RoomId.Full, invite.From.User.UserId.Full);
                         break;
                     case ConnectionChanged { IsOnline: false } lost:
                         Logger.LogWarning(lost.Error, "Lost the connection to Matrix, retrying...");
@@ -224,10 +235,11 @@ public partial class StollService
 
         Logger.LogWarning("Logging in to Matrix with device {DeviceId}.", MatrixDeviceId);
         return await MatrixClient.LoginAsync(MatrixUserId, MatrixPassword, cancellationToken, deviceId: MatrixDeviceId,
-            storeDirectory: MatrixSessionDirectory, logger: MatrixLogger, optionalUpdates: OptionalUpdates.None).ConfigureAwait(false);
+            deviceDisplayName: "Stoll", storeDirectory: MatrixSessionDirectory, logger: MatrixLogger,
+            optionalUpdates: OptionalUpdates.None).ConfigureAwait(false);
     }
 
-    private async Task MessageReceivedAsync(Message message)
+    private async Task MessageReceivedAsync(Message message, CancellationToken cancellationToken)
     {
         if (!IsRunning)
             return;
@@ -254,7 +266,7 @@ public partial class StollService
             var cachedChannel = TextChannels.FirstOrDefault(c => c.Id == message.Room.RoomId.Full);
             if (cachedChannel == null)
             {
-                cachedChannel = new JoinedTextChannel<string>(message.Room.RoomId.Full, message.Room.DisplayName ?? message.Room.CanonicalAlias?.Full ?? "Unknown",
+                cachedChannel = new JoinedTextChannel<string>(message.Room.RoomId.Full, message.Room.DisplayName,
                   ImmutableArray<ChannelUser<string>>.Empty);
                 cachedChannel = Cache.GetOrAddChannel(cachedChannel);
             }
@@ -276,18 +288,22 @@ public partial class StollService
                 var fefePost = await GetFefePost();
                 var html = Markdown.ToHtml(fefePost);
                 StoreMessageHistory(cachedChannel.Id, cachedUser.SanitizedName, sanitizedMessage, message.Timestamp, fefePost);
-                await message.Room.SendMessageAsync(fefePost, html).ConfigureAwait(false);
+                await message.Room.SendMessageAsync(fefePost, html, cancellationToken: cancellationToken).ConfigureAwait(false);
                 return;
             }
 
             if (!ShouldRespond(message, cachedChannel.Id, sanitizedMessage, cachedUser, isCurrentUserMentioned))
             {
                 // Even if we don't respond with a message, we might react to a greeting (local, no AI)
-                await HandleGreetingReactionAsync(message, sanitizedMessage).ConfigureAwait(false);
+                await HandleGreetingReactionAsync(message, sanitizedMessage, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
-            await RespondToMessage(message, cachedChannel, sanitizedMessage, cachedUser).ConfigureAwait(false);
+            await RespondToMessage(message, cachedChannel, sanitizedMessage, cachedUser, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -295,9 +311,10 @@ public partial class StollService
         }
     }
 
-    public async Task RespondToMessage(Message message, JoinedTextChannel<string> channel, string sanitizedMessage, ChannelUser<string> author)
+    public async Task RespondToMessage(Message message, JoinedTextChannel<string> channel, string sanitizedMessage, ChannelUser<string> author,
+        CancellationToken cancellationToken = default)
     {
-        await message.Room.SetTypingAsync(true).ConfigureAwait(false);
+        await TrySetTypingAsync(message.Room, true, cancellationToken).ConfigureAwait(false);
 
         string instruction = DEFAULT_INSTRUCTION;
         var composer = ChatTemplate.Fork()
@@ -318,7 +335,7 @@ public partial class StollService
         try
         {
             var stopwatch = Stopwatch.StartNew();
-            var result = await AiClient.SendAsync(composer, ExecuteToolCall).ConfigureAwait(false);
+            var result = await AiClient.SendAsync(composer, ExecuteToolCall, cancellationToken: cancellationToken).ConfigureAwait(false);
             stopwatch.Stop();
 
             LogAiResult("Chat", result, stopwatch.Elapsed);
@@ -350,14 +367,18 @@ public partial class StollService
 
             // Only convert to HTML if the response contains markdown formatting
             var html = LooksLikeMarkdown(response) ? Markdown.ToHtml(response) : null;
-            await message.Room.SendMessageAsync(response, html, mentions: mentions).ConfigureAwait(false);
+            await message.Room.SendMessageAsync(response, html, mentions: mentions, cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (System.Net.Http.HttpRequestException ex)
         {
             Logger.LogError(ex, "[Chat] HTTP error during AI call: {ExceptionMessage}. Input: {Message}",
                 ex.Message, sanitizedMessage.Length > 100 ? sanitizedMessage[..100] : sanitizedMessage);
             var code = ex.StatusCode.HasValue ? $" (HTTP {(int)ex.StatusCode.Value})" : "";
-            await message.ReplyAsync($"Sorry, geht gerade nicht{code}.").ConfigureAwait(false);
+            await message.ReplyAsync($"Sorry, geht gerade nicht{code}.", cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         catch (OpenRouterApiException ex)
         {
@@ -367,13 +388,34 @@ public partial class StollService
                 ex.StatusCode, ex.ErrorCode, ex.Message, Encoding.UTF8.GetByteCount(ex.Request.Body ?? ""),
                 ex.ErrorBody.Length > MaxDiagnosticResponseChars, DiagnosticResponseExcerpt(ex.ErrorBody));
             var errorCode = ex.ErrorCode.HasValue ? $" ({ex.ErrorCode})" : "";
-            await message.ReplyAsync($"Sorry, geht gerade nicht{errorCode}.").ConfigureAwait(false);
+            await message.ReplyAsync($"Sorry, geht gerade nicht{errorCode}.", cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "[Chat] Error during AI call ({ExceptionType}): {ExceptionMessage}. Input: {Message}",
                 ex.GetType().Name, ex.Message, sanitizedMessage.Length > 100 ? sanitizedMessage[..100] : sanitizedMessage);
-            await message.ReplyAsync("Sorry, geht gerade nicht.").ConfigureAwait(false);
+            await message.ReplyAsync("Sorry, geht gerade nicht.", cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!cancellationToken.IsCancellationRequested)
+                await TrySetTypingAsync(message.Room, false, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    private async Task TrySetTypingAsync(Room room, bool isTyping, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await room.SetTypingAsync(isTyping, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "Failed to update typing state ({IsTyping}) in {RoomId}.", isTyping, room.RoomId.Full);
         }
     }
 
@@ -566,7 +608,7 @@ public partial class StollService
 
     private string HandleMentions(string response, JoinedTextChannel<string> cachedChannel, IList<MatrixId> mentions)
     {
-        // replace [[canonicalName]] with the <@fullId> syntax using a regex lookup
+        // Replace [[canonicalName]] with the user's display name and collect Matrix mentions
         var mentionPattern = @"\[\[(.*?)\]\]";
         return Regex.Replace(response, mentionPattern, match =>
         {
