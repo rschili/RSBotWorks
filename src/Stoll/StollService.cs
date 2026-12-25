@@ -163,13 +163,14 @@ public partial class StollService
             await using var client = await ConnectAsync(stoppingToken).ConfigureAwait(false);
             _client = client;
             ConnectedAt = DateTimeOffset.Now;
-            Logger.LogWarning("Connected to Matrix successfully.");
+            Logger.LogInformation("Connected to Matrix. Encryption state: {EncryptionState}, recovery key detected: {HasRecoveryKey}.",
+                client.EncryptionState, client.HasRecoveryKey);
 
             await foreach (var update in client.Updates.ReadAllAsync(stoppingToken).ConfigureAwait(false))
             {
                 switch (update)
                 {
-                    case NewMessage { Message: { Kind: MessageKind.Text or MessageKind.Notice } message }:
+                    case NewMessage { Message: { Kind: MessageKind.Text } message }:
                         await MessageReceivedAsync(message, stoppingToken).ConfigureAwait(false);
                         break;
                     case NewMessage { Message: { Kind: MessageKind.ServerNotice } notice }:
@@ -188,6 +189,12 @@ public partial class StollService
                         break;
                     case ConnectionChanged:
                         Logger.LogWarning("Reconnected to Matrix.");
+                        break;
+                    case UserEncryptionChanged { User: { UserId: var userId, EncryptionNotice: { } notice } }:
+                        Logger.LogWarning("Matrix encryption warning for {UserId}: {Notice}", userId.Full, notice.Message);
+                        break;
+                    case EncryptionChanged { State: EncryptionState.IdentityChanged }:
+                        Logger.LogWarning("Stoll's Matrix encryption identity changed. This device needs verification.");
                         break;
                     case ClientIssue issue:
                         Logger.LogWarning(issue.Exception, "Matrix client issue: {Issue}", issue);
@@ -222,8 +229,8 @@ public partial class StollService
                 session.DeviceId, MatrixSessionDirectory);
             try
             {
-                return await MatrixClient.ResumeAsync(session, cancellationToken, password: MatrixPassword,
-                    logger: MatrixLogger, optionalUpdates: OptionalUpdates.None).ConfigureAwait(false);
+                return await MatrixClient.ResumeAsync(session, password: MatrixPassword, logger: MatrixLogger,
+                    optionalUpdates: OptionalUpdates.None, cancellationToken: cancellationToken).ConfigureAwait(false);
             }
             catch (SessionEndedException ex)
             {
@@ -234,9 +241,9 @@ public partial class StollService
             Logger.LogWarning("No stored Matrix session in {SessionDirectory}.", MatrixSessionDirectory);
 
         Logger.LogWarning("Logging in to Matrix with device {DeviceId}.", MatrixDeviceId);
-        return await MatrixClient.LoginAsync(MatrixUserId, MatrixPassword, cancellationToken, deviceId: MatrixDeviceId,
+        return await MatrixClient.LoginAsync(MatrixUserId, MatrixPassword, deviceId: MatrixDeviceId,
             deviceDisplayName: "Stoll", storeDirectory: MatrixSessionDirectory, logger: MatrixLogger,
-            optionalUpdates: OptionalUpdates.None).ConfigureAwait(false);
+            optionalUpdates: OptionalUpdates.None, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     private async Task MessageReceivedAsync(Message message, CancellationToken cancellationToken)
@@ -260,7 +267,7 @@ public partial class StollService
                 Logger.LogWarning("Processing high latency message (age: {Age}s)", age.TotalSeconds);
             }
 
-            if (message.ThreadRootId != null) // ignore messages in threads for now
+            if (message.ThreadRoot != null) // ignore messages in threads for now
                 return;
 
             var cachedChannel = TextChannels.FirstOrDefault(c => c.Id == message.Room.RoomId.Full);
@@ -362,7 +369,7 @@ public partial class StollService
             Logger.LogInformation("[Chat] Responded to {Author}: {SanitizedMessage}", author.SanitizedName, sanitizedMessage.Length > 50 ? sanitizedMessage[..50] : sanitizedMessage);
 
             // Deliberately standalone messages, not Matrix replies.
-            IList<MatrixId> mentions = [];
+            List<MatrixId> mentions = [];
             response = HandleMentions(response, channel, mentions).Trim();
 
             // Only convert to HTML if the response contains markdown formatting
@@ -537,10 +544,16 @@ public partial class StollService
 
         // Resolve Matrix IDs to names: known chat participants first, then the room's member list.
         // Not added to the user cache, so Stoll cannot ping people just because someone else mentioned them.
-        text = ReplaceMatrixMentions(text, _client!.CurrentUser.UserId.Full, userId =>
-            cachedChannel.GetUser(userId)?.SanitizedName
-            ?? (message.Room.Users.TryGetValue(userId, out var roomUser) ? SanitizeName(GetName(roomUser)) : null),
-            out isCurrentUserMentioned);
+        string? ResolveName(string userId)
+        {
+            if (cachedChannel.GetUser(userId) is { } cachedUser)
+                return cachedUser.SanitizedName;
+            if (UserId.TryParse(userId, out var id) && id != null && message.Room.Users.TryGetValue(id, out var roomUser))
+                return SanitizeName(GetName(roomUser));
+            return null;
+        }
+
+        text = ReplaceMatrixMentions(text, _client!.CurrentUser.UserId.Full, ResolveName, out isCurrentUserMentioned);
 
         // Remove markdown style quotes
         text = Regex.Replace(text, @"^>.*$", string.Empty, RegexOptions.Multiline);

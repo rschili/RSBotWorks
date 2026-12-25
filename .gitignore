@@ -403,6 +403,7 @@ temp/
 
 # AI instructions
 AGENTS.md
+!/AGENTS.md
 CLAUDE.md
 .pi/
 .claude/
