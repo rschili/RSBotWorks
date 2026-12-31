@@ -63,8 +63,10 @@ internal static class Observations
 
     internal static string? Wind(JsonElement root, DateTimeOffset now)
     {
-        var time = root.GetProperty("time_tag").GetDateTimeOffset();
-        var speed = root.GetProperty("proton_speed").GetDouble();
+        if (root.GetArrayLength() == 0) return null;
+        var wind = root[0];
+        var time = wind.GetProperty("time_tag").GetDateTimeOffset();
+        var speed = wind.GetProperty("proton_speed").GetDouble();
         return Recent(time, now, 1) && speed is > 0 and < 10000
             ? Print($"NOAA {Berlin(time):dd.MM. HH:mm}: Sonnenwind {speed:0} km/s (typisch 400, schnell 500–800).") : null;
     }

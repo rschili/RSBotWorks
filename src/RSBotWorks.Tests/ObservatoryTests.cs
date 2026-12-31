@@ -41,7 +41,7 @@ public class ObservatoryTests
                     ]}
                     """,
                 "/app/json/" => """{"Kp":[2.333,9,6],"datetime":["2026-12-31T06:00:00Z","2026-12-31T09:00:00Z","2026-12-31T03:00:00Z"]}""",
-                "/products/summary/solar-wind-speed.json" => """{"proton_speed":616,"time_tag":"2026-12-31T11:33:00Z"}""",
+                "/products/summary/solar-wind-speed.json" => """[{"proton_speed":616,"time_tag":"2026-12-31T11:33:00Z"}]""",
                 "/json/goes/primary/xray-flares-latest.json" => """[{"max_time":"2026-12-31T10:48:00Z","max_class":"C1.3"}]""",
                 "/api/rstt/oneday" => """{"properties":{"data":{"year":2026,"month":12,"day":31,"curphase":"Waning Crescent","fracillum":"43%"}}}""",
                 "/cad.api" => """{"fields":["dist","cd","v_rel","des"],"data":[["0.00563522936","2027-Jan-03 15:39","7.21655","2026 XP5"]]}""",
@@ -133,6 +133,7 @@ public class ObservatoryTests
         using var empty = JsonDocument.Parse("[]");
         using var noData = JsonDocument.Parse("""{"count":0}""");
         using var stale = JsonDocument.Parse("""{"metadata":{"generated":0},"features":[]}""");
+        await Assert.That(Observations.Wind(empty.RootElement, Now)).IsNull();
         await Assert.That(Observations.Flare(empty.RootElement, Now)).IsNull();
         await Assert.That(Observations.Asteroid(noData.RootElement, Now)).IsNull();
         await Assert.That(Observations.Earthquakes(stale.RootElement, Now)).IsNull();
