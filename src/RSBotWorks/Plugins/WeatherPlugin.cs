@@ -86,6 +86,9 @@ public class MainWeather
 
     [JsonPropertyName("humidity")]
     public required int Humidity { get; set; }
+
+    [JsonPropertyName("pressure")]
+    public int? Pressure { get; set; }
 }
 
 public class Wind
@@ -167,7 +170,8 @@ public class WeatherPlugin
             DateTimeOffset sunset = DateTimeOffset.FromUnixTimeSeconds(sunsetUnix).ToLocalTime();
 
             cityName = await SupplementCityNameIfGermanAsync(cityName, weather.Sys.Country, weather.Coord);
-            return $"Aktuelles Wetter in {cityName}: {description}, {temperature}°C (gefühlt {feelsLike}°C), Luftfeuchtigkeit: {humidity}%, Wind: {windSpeed} m/s, Sonnenaufgang: {sunrise:HH:mm}, Sonnenuntergang: {sunset:HH:mm}";
+            string pressure = weather.Main.Pressure is int hPa ? $", Luftdruck: {hPa} hPa (Meereshöhe, Standard 1013 hPa)" : "";
+            return $"Aktuelles Wetter in {cityName}: {description}, {temperature}°C (gefühlt {feelsLike}°C), Luftfeuchtigkeit: {humidity}%{pressure}, Wind: {windSpeed} m/s, Sonnenaufgang: {sunrise:HH:mm}, Sonnenuntergang: {sunset:HH:mm}";
         }
         catch (JsonException)
         {

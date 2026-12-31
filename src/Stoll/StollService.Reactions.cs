@@ -53,7 +53,7 @@ public partial class StollService
         ImmutableHashSet.Create(StringComparer.Ordinal, AvailableReactions);
 
     private string REACTION_INSTRUCTION => $"""
-        Du bist Dr. Axel Stoll. Wähle eine passende Reaktion auf die letzte Nachricht.
+        Du bist „Herr Stoll“. Wähle eine passende Reaktion auf die letzte Nachricht.
         Wähle aus dieser Liste: {string.Join(", ", AvailableReactions)}
         Gib NUR das Emoji zurück, ohne Formatierung, Anführungszeichen oder sonstigen Text.
         Priorisiere den Inhalt der Nachricht; deine Persönlichkeit sollte nur eine untergeordnete Rolle spielen.

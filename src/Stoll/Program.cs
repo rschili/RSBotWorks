@@ -31,7 +31,9 @@ var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>()
 var executor = new DefaultHttpExecutor(httpClientFactory);
 var aiClient = new OpenRouterClient(config.OpenRouterApiKey, executor);
 
-List<LocalFunction> functions = [];
+using var shutdown = new CancellationTokenSource();
+var observatory = new Observatory(httpClientFactory, serviceProvider.GetRequiredService<ILogger<Observatory>>(), TimeProvider.System, shutdown.Token);
+List<LocalFunction> functions = [.. LocalFunction.FromObject(observatory)];
 WeatherPlugin weatherPlugin = new(httpClientFactory, serviceProvider.GetRequiredService<ILogger<WeatherPlugin>>(),
     new WeatherPluginConfig() { ApiKey = config.OpenWeatherMapApiKey });
 functions.AddRange(LocalFunction.FromObject(weatherPlugin));
@@ -43,9 +45,11 @@ TextPlugin textPlugin = new();
 functions.AddRange(LocalFunction.FromObject(textPlugin));
 
 StollService stoll = new(serviceProvider.GetRequiredService<ILoggerFactory>(),
-    config.MatrixUserId, config.MatrixPassword, Path.GetFullPath(Path.Combine(dbDirectory, "matrix-session")), aiClient, functions);
+    config.MatrixUserId, config.MatrixPassword, Path.GetFullPath(Path.Combine(dbDirectory, "matrix-session")), aiClient, functions)
+{
+    Observatory = observatory
+};
 
-using var shutdown = new CancellationTokenSource();
 ConsoleCancelEventHandler cancelHandler = (_, args) =>
 {
     args.Cancel = true;
@@ -58,6 +62,7 @@ using var sigterm = OperatingSystem.IsWindows() ? null : PosixSignalRegistration
     context.Cancel = true;
     shutdown.Cancel();
 });
+var observations = observatory.RunAsync();
 try
 {
     await stoll.ExecuteAsync(shutdown.Token).ConfigureAwait(false);
@@ -74,6 +79,8 @@ catch (Exception ex)
 finally
 {
     Console.CancelKeyPress -= cancelHandler;
+    await shutdown.CancelAsync();
+    await observations;
 }
 
 
