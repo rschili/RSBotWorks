@@ -132,7 +132,7 @@ public partial class WernstromService
     /// </summary>
     /// <param name="includeReactorNames">Resolve who reacted (REST calls, cached). Counts only if false.</param>
     private async Task AddHistoryToComposer(OpenRouterRequestComposer composer, IReadOnlyList<HistorySelection> history,
-        IMessage trigger, JoinedTextChannel<ulong> channel, bool includeReactorNames)
+        IMessage trigger, JoinedTextChannel<ulong> channel, bool includeReactorNames, string? headlines = null)
     {
         var entries = history.Append(new HistorySelection(trigger, IncludeImages: true)).ToList();
         var selfId = DiscordClient.CurrentUser.Id;
@@ -165,6 +165,8 @@ public partial class WernstromService
             }
 
             var text = new StringBuilder();
+            if (i == entries.Count - 1 && !string.IsNullOrEmpty(headlines))
+                text.Append(headlines).Append("\n\n");
             foreach (var line in pendingSelfReactions)
                 text.Append(line).Append('\n');
             pendingSelfReactions.Clear();

@@ -49,6 +49,7 @@ public partial class WernstromService : IDisposable
     public WernstromServiceConfig Config { get; init; }
 
     private OpenRouterClient AiClient { get; init; }
+    private readonly ResearchCache _research;
 
     public bool IsRunning { get; private set; }
 
@@ -85,6 +86,8 @@ public partial class WernstromService : IDisposable
 
     internal const string CHAT_INSTRUCTION = $"""
         {GENERIC_INSTRUCTION}
+        Du verfolgst aus einer Mischung aus wissenschaftlicher Neugier und morbider Faszination die Forschungsfortschritte des 21. Jahrhunderts. Gelegentlich beeindruckt dich sogar etwas. Du greifst gerne auf aktuelle Forschung zurück, wenn sie ein Argument untermauert, eine interessante Parallele bietet oder sich jemand damit besonders schön aufziehen lässt.
+        Ein gutes Argument kann dich umstimmen. Dann vertrittst du die neue Ansicht mit der Selbstverständlichkeit eines Mannes, der das schon immer gesagt hat.
         Antworte in 1-3 kurzen, prägnanten Sätzen. Ein einzelner Absatz.
         Begründe oder erkläre dich niemals.
         Liefere eine rohe Antwort, keine Formatierung, keine Anführungszeichen.
@@ -130,6 +133,7 @@ public partial class WernstromService : IDisposable
 
         AiClient = aiClient ?? throw new ArgumentNullException(nameof(aiClient));
         HttpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
+        _research = new ResearchCache(HttpClientFactory, Logger);
         LocalFunctions = localFunctions ?? [];
         ToolMap = LocalFunctions.ToDictionary(f => f.Name);
         Emotes = new(() => BuildEmotesDictionary(), LazyThreadSafetyMode.ExecutionAndPublication);
@@ -190,10 +194,9 @@ public partial class WernstromService : IDisposable
 
         try
         {
-            await Task.Delay(Timeout.Infinite, stoppingToken);
-            //await DailySchedulerLoop(stoppingToken);
+            await _research.RunAsync(stoppingToken).ConfigureAwait(false);
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             Logger.LogWarning("Cancellation requested, shutting down...");
         }
@@ -337,6 +340,9 @@ public partial class WernstromService : IDisposable
         stopwatch.Restart();
         var composer = ChatTemplate.Fork()
             .SetSystemPrompt(systemPrompt);
+        var research = _research.Current;
+        if (research.Articles.Length > 0)
+            composer.AddTools(Research.DetailsTool);
 
         // GetMessagesAsync returns newest-first; SelectHistory trims it down to a
         // budgeted, chronological window and decides which messages keep their images.
@@ -347,14 +353,14 @@ public partial class WernstromService : IDisposable
             HistoryAnchors[arg.Channel.Id] = history[0].Message.Id;
         Logger.LogDebug("Selected {Count} of {Fetched} messages for history ({ImageCount} with images, anchor kept: {AnchorKept})",
             history.Count, liveHistory.Count, history.Count(h => h.IncludeImages), history.Count > 0 && history[0].Message.Id == anchor);
-        await AddHistoryToComposer(composer, history, arg, cachedChannel, includeReactorNames: true).ConfigureAwait(false);
+        await AddHistoryToComposer(composer, history, arg, cachedChannel, includeReactorNames: true, headlines: research.Headlines).ConfigureAwait(false);
         stopwatch.Stop();
         Logger.LogDebug("It took {Seconds:F3}s to construct message history", stopwatch.Elapsed.TotalSeconds);
 
         try
         {
             stopwatch.Restart();
-            var result = await AiClient.SendAsync(composer, ExecuteToolCall).ConfigureAwait(false);
+            var result = await AiClient.SendAsync(composer, call => ExecuteToolCall(call, research)).ConfigureAwait(false);
             stopwatch.Stop();
 
             LogAiResult("Chat", result, stopwatch.Elapsed);
@@ -410,18 +416,21 @@ public partial class WernstromService : IDisposable
         }
     }
 
-    private async Task<string> ExecuteToolCall(ToolCall toolCall)
+    private async Task<string> ExecuteToolCall(ToolCall toolCall, Research research)
     {
         Logger.LogDebug("Executing tool: {ToolName}({Args})", toolCall.Name, toolCall.ArgumentsJson);
 
-        if (!ToolMap.TryGetValue(toolCall.Name, out var localFunc))
-        {
-            Logger.LogWarning("Tool call '{ToolName}' not found in available local functions.", toolCall.Name);
-            return $"Could not find tool with name {toolCall.Name}";
-        }
-
         try
         {
+            if (toolCall.Name == Research.DetailsTool.Name)
+                return research.Details(toolCall.ArgumentsJson);
+
+            if (!ToolMap.TryGetValue(toolCall.Name, out var localFunc))
+            {
+                Logger.LogWarning("Tool call '{ToolName}' not found in available local functions.", toolCall.Name);
+                return $"Could not find tool with name {toolCall.Name}";
+            }
+
             using var argsDoc = JsonDocument.Parse(toolCall.ArgumentsJson);
             return await localFunc.ExecuteAsync(argsDoc).ConfigureAwait(false);
         }
