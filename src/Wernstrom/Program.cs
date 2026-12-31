@@ -14,13 +14,6 @@ var config = Config.LoadFromEnvFile();
 
 SetGermanCulture();
 
-string dbPath = config.SqliteDbPath;
-string dbDirectory = Path.GetDirectoryName(dbPath) ?? throw new InvalidOperationException("Database path is invalid or null.");
-if (!Directory.Exists(dbDirectory))
-{
-    Directory.CreateDirectory(dbDirectory);
-}
-
 var services = new ServiceCollection();
 services.AddLogging(logBuilder => logBuilder.SetupLogging(config));
 services.AddSingleton<IConfig>(config)
@@ -30,13 +23,9 @@ using var provider = services.BuildServiceProvider();
 var httpClientFactory = provider.GetRequiredService<IHttpClientFactory>();
 
 var executor = new DefaultHttpExecutor(httpClientFactory);
-//var aiClient = new AnthropicClient(config.ClaudeApiKey, executor);
 var aiClient = new OpenRouterClient(config.OpenRouterApiKey, executor);
 
 List<LocalFunction> functions = [];
-/*HomeAssistantPlugin haPlugin = new(httpClientFactory, new HomeAssistantPluginConfig() { HomeAssistantToken = config.HomeAssistantToken, HomeAssistantUrl = config.HomeAssistantUrl },
-    provider.GetRequiredService<ILogger<HomeAssistantPlugin>>());
-functions.Add(LocalFunction.FromMethod(haPlugin, nameof(HomeAssistantPlugin.GetCarStatusAsync)));*/
 
 WeatherPlugin weatherPlugin = new(httpClientFactory, provider.GetRequiredService<ILogger<WeatherPlugin>>(),
     new WeatherPluginConfig() { ApiKey = config.OpenWeatherMapApiKey });

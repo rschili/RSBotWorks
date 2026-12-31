@@ -19,7 +19,7 @@ namespace Wernstrom;
 public class WernstromServiceConfig
 {
     public required string DiscordToken { get; init; }
-    public required ulong BrueckeId { get; init; }
+    public ulong? BrueckeId { get; init; }
 }
 
 public partial class WernstromService : IDisposable
@@ -293,7 +293,7 @@ public partial class WernstromService : IDisposable
             cachedChannel.GetOrAddUser(user.Id, () => GenerateChannelUser(user));
         }
 
-        if (string.IsNullOrWhiteSpace(arg.Content))
+        if (string.IsNullOrWhiteSpace(arg.Content) && !MessageHasImage(arg))
             return; // nothing to process
 
         var isFromSelf = arg.Author.Id == DiscordClient.CurrentUser.Id;
@@ -304,6 +304,9 @@ public partial class WernstromService : IDisposable
 
         if (!ShouldRespond(arg))
         {
+            if (string.IsNullOrWhiteSpace(arg.Content))
+                return;
+
             // If we do not respond, we may want to handle reactions like coffee or similar
             _ = Task.Run(() => HandleReactionsAsync(arg, cachedChannel)).ContinueWith(task =>
             {
@@ -356,14 +359,15 @@ public partial class WernstromService : IDisposable
 
             LogAiResult("Chat", result, stopwatch.Elapsed);
 
-            if (string.IsNullOrWhiteSpace(result.TextContent))
+            var responseText = result.TextContent?.Trim();
+            if (string.IsNullOrEmpty(responseText))
             {
                 Logger.LogWarning("Got an empty response to: {Message}. Generation: {ResponseId}",
                     arg.Content.Substring(0, Math.Min(arg.Content.Length, 100)), result.ResponseId);
                 return;
             }
 
-            if (result.TextContent.Contains("<NO_RESPONSE>"))
+            if (responseText == "<NO_RESPONSE>")
             {
                 Logger.LogInformation("[Chat] Chose not to respond to: {Message}", arg.Content.Substring(0, Math.Min(arg.Content.Length, 100)));
                 var emoji = new Emoji(NoReactionEmoji);
@@ -371,7 +375,7 @@ public partial class WernstromService : IDisposable
                 return;
             }
 
-            var text = TruncateForDiscord(RestoreDiscordTags(result.TextContent, cachedChannel, out var hasMentions).Trim());
+            var text = TruncateForDiscord(RestoreDiscordTags(responseText, cachedChannel, out var hasMentions).Trim());
 
             // Set messageReference only if response took longer than 30 seconds
             MessageReference? messageReference = stopwatch.Elapsed.TotalSeconds > 30
@@ -439,11 +443,14 @@ public partial class WernstromService : IDisposable
         // the final HTTP exchange. Null token counts mean unknown, not zero.
         Logger.LogInformation("[{Context}] {InputTokens}in/{OutputTokens}out tokens ({ReasoningTokens} reasoning, " +
             "{CacheReadTokens} cache read, {CacheWriteTokens} cache write) in {Elapsed:F2}s; " +
-            "{ToolRounds} tool round(s) ({Model}, {Provider}); finish={FinishReason}, native={NativeFinishReason}; " +
+            "{LocalToolCalls} local calls in {ToolRounds} rounds, {WebSearchRequests} web searches, " +
+            "server calls executed/requested: {ServerToolCallsExecuted}/{ServerToolCallsRequested} ({Model}, {Provider}); finish={FinishReason}, native={NativeFinishReason}; " +
             "last request={RequestBytes} UTF-8 bytes, response={ResponseBytes} bytes, text={TextChars} chars; " +
             "HTTP {StatusCode}, generation={ResponseId}",
             context, result.Usage?.InputTokens, result.Usage?.OutputTokens, result.Usage?.ReasoningTokens,
-            result.Usage?.CacheReadInputTokens, result.Usage?.CacheCreationInputTokens, elapsed.TotalSeconds, result.ToolRoundsExecuted, result.ModelId, result.Provider,
+            result.Usage?.CacheReadInputTokens, result.Usage?.CacheCreationInputTokens, elapsed.TotalSeconds,
+            result.AllToolCallsExecuted?.Count ?? 0, result.ToolRoundsExecuted, result.Usage?.WebSearchRequests,
+            result.Usage?.ServerToolCallsExecuted, result.Usage?.ServerToolCallsRequested, result.ModelId, result.Provider,
             result.StopReason, result.NativeStopReason, Encoding.UTF8.GetByteCount(result.Request.Body ?? ""),
             Encoding.UTF8.GetByteCount(result.Response.Body), result.TextContent?.Length ?? 0,
             result.Response.StatusCode, result.ResponseId);

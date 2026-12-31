@@ -1,55 +1,22 @@
-﻿namespace Stoll;
+using static RSBotWorks.BotEnvironment;
 
-public enum EnvVar
-{
-    OPENAI_API_KEY,
-    CLAUDE_API_KEY,
-    MATRIX_USER_ID,
-    MATRIX_PASSWORD,
-    SEQ_API_KEY,
-    SEQ_URL,
-    SQLITE_DB_PATH,
-    OPENWEATHERMAP_API_KEY,
-    OPENROUTER_API_KEY,
-    HA_API_URL,
-    HA_TOKEN
-
-}
+namespace Stoll;
 
 public class Config
 {
-    private readonly Dictionary<EnvVar, string> _variables;
+    public string OpenRouterApiKey { get; } = Required("OPENROUTER_API_KEY");
+    public string MatrixUserId { get; } = Required("MATRIX_USER_ID");
+    public string MatrixPassword { get; } = Required("MATRIX_PASSWORD");
+    public string SeqApiKey { get; } = Required("SEQ_API_KEY");
+    public string SeqUrl { get; } = Required("SEQ_URL");
+    public string SqliteDbPath { get; } = Required("SQLITE_DB_PATH");
+    public string OpenWeatherMapApiKey { get; } = Required("OPENWEATHERMAP_API_KEY");
 
-    public string OpenAiApiKey => _variables[EnvVar.OPENAI_API_KEY];
-    public string OpenRouterApiKey => _variables[EnvVar.OPENROUTER_API_KEY];
-    public string ClaudeApiKey => _variables[EnvVar.CLAUDE_API_KEY];
-    public string MatrixUserId => _variables[EnvVar.MATRIX_USER_ID];
-    public string MatrixPassword => _variables[EnvVar.MATRIX_PASSWORD];
-    public string SeqApiKey => _variables[EnvVar.SEQ_API_KEY];
-    public string SeqUrl => _variables[EnvVar.SEQ_URL];
-    public string SqliteDbPath => _variables[EnvVar.SQLITE_DB_PATH];
-    public string OpenWeatherMapApiKey => _variables[EnvVar.OPENWEATHERMAP_API_KEY];
-    public string HomeAssistantUrl => _variables[EnvVar.HA_API_URL];
-    public string HomeAssistantToken => _variables[EnvVar.HA_TOKEN];
-
-    private Config(Dictionary<EnvVar, string> variables)
-    {
-        _variables = variables;
-    }
+    private Config() { }
 
     public static Config LoadFromEnvFile()
     {
         DotNetEnv.Env.TraversePath().Load();
-
-        var loadedVariables = Enum.GetValues<EnvVar>()
-            .ToDictionary(e => e, e =>
-            {
-                var str = Environment.GetEnvironmentVariable(e.ToString());
-                if (string.IsNullOrWhiteSpace(str))
-                    throw new KeyNotFoundException($"Environment variable {e} is not set");
-                return str;
-            });
-
-        return new Config(loadedVariables);
+        return new Config();
     }
 }

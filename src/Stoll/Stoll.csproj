@@ -21,7 +21,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="11.0.1" />
-    <PackageReference Include="RSMatrix" Version="4.1.0" />
+    <PackageReference Include="RSMatrix" Version="4.4.0" />
   </ItemGroup>
 
 </Project>

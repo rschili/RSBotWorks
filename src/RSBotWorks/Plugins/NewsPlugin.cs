@@ -12,9 +12,8 @@ public class NewsPlugin
     public ILogger Logger { get; private init; }
     public IHttpClientFactory HttpClientFactory { get; private init; }
 
-    private TimedCache<string> _heiseCache = new(TimeSpan.FromHours(3));
-
-    private TimedCache<string> _postillonCache = new(TimeSpan.FromHours(3));
+    private readonly TimedCache<string[]> _heiseCache = new(TimeSpan.FromHours(3));
+    private readonly TimedCache<string[]> _postillonCache = new(TimeSpan.FromHours(3));
 
     public NewsPlugin(IHttpClientFactory httpClientFactory, ILogger<NewsPlugin>? logger)
     {
@@ -26,10 +25,10 @@ public class NewsPlugin
     [Description("Get the latest headlines from Heise Online (Technology related news)")]
     public async Task<string> GetHeiseHeadlinesAsync(int count = 5)
     {
-        if (_heiseCache.TryGet(out var cachedValue) && !string.IsNullOrEmpty(cachedValue))
+        if (_heiseCache.TryGet(out var cachedValue) && cachedValue != null)
         {
             Logger.LogInformation("Returning cached Heise headlines.");
-            return cachedValue;
+            return string.Join(Environment.NewLine, cachedValue.Take(count));
         }
         Logger.LogInformation("Fetching Heise headlines, count: {Count}", count);
         const string feedUrl = "https://www.heise.de/rss/heise-atom.xml";
@@ -40,20 +39,19 @@ public class NewsPlugin
         using XmlReader reader = XmlReader.Create(stream);
         SyndicationFeed feed = SyndicationFeed.Load(reader);
 
-        var summaries = feed.Items.Take(count).Select(item => item.Summary.Text);
-        var result = string.Join(Environment.NewLine, summaries);
-        _heiseCache.Set(result);
-        return result;
+        var titles = feed.Items.Select(item => item.Title?.Text).OfType<string>().ToArray();
+        _heiseCache.Set(titles);
+        return string.Join(Environment.NewLine, titles.Take(count));
     }
 
     [LocalFunction("postillon_headlines")]
     [Description("Get the latest headlines from Der Postillon (german satire magazine)")]
     public async Task<string> GetPostillonHeadlinesAsync(int count = 5)
     {
-        if (_postillonCache.TryGet(out var cachedValue) && !string.IsNullOrEmpty(cachedValue))
+        if (_postillonCache.TryGet(out var cachedValue) && cachedValue != null)
         {
             Logger.LogInformation("Returning cached Postillon headlines.");
-            return cachedValue;
+            return string.Join(Environment.NewLine, cachedValue.Take(count));
         }
         Logger.LogInformation("Fetching Postillon headlines, count: {Count}", count);
         const string feedUrl = "https://follow.it/der-postillon-abo/rss";
@@ -82,10 +80,9 @@ public class NewsPlugin
             }
         }
 
-        var summaries = titles.Where(PostillonFilter).Take(count);
-        var result = string.Join(Environment.NewLine, summaries);
-        _postillonCache.Set(result);
-        return result;
+        var filtered = titles.Where(PostillonFilter).ToArray();
+        _postillonCache.Set(filtered);
+        return string.Join(Environment.NewLine, filtered.Take(count));
     }
 
     private static readonly string[] PostillonBlacklist = ["Newsticker", "des Tages", "der Woche", "Sonntagsfrage"];

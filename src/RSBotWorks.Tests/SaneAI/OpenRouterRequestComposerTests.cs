@@ -19,7 +19,8 @@ public class OpenRouterRequestComposerTests
         var root = doc.RootElement;
 
         await Assert.That(root.GetProperty("model").GetString()).IsEqualTo("anthropic/claude-sonnet-4");
-        await Assert.That(root.GetProperty("max_tokens").GetInt32()).IsEqualTo(1024);
+        await Assert.That(root.GetProperty("max_completion_tokens").GetInt32()).IsEqualTo(1024);
+        await Assert.That(root.TryGetProperty("max_tokens", out _)).IsFalse();
         await Assert.That(root.GetProperty("messages").GetArrayLength()).IsEqualTo(1);
 
         var msg = root.GetProperty("messages")[0];
@@ -328,8 +329,7 @@ public class OpenRouterRequestComposerTests
     public async Task Fork_ConfigChangesDoNotAffectOriginal()
     {
         var template = new OpenRouterRequestComposer()
-            .SetModel("anthropic/claude-sonnet-4")
-            .SetMaxTokens(1024);
+            .SetModel("anthropic/claude-sonnet-4");
 
         var forked = template.Fork();
         forked.SetMaxTokens(9999);
@@ -338,7 +338,10 @@ public class OpenRouterRequestComposerTests
         template.AddUserMessage("original message");
         using var doc = JsonDocument.Parse(template.BuildJsonString());
 
-        await Assert.That(doc.RootElement.GetProperty("max_tokens").GetInt32()).IsEqualTo(1024);
+        using var forkDoc = JsonDocument.Parse(forked.BuildJsonString());
+        await Assert.That(doc.RootElement.GetProperty("max_completion_tokens").GetInt32()).IsEqualTo(4096);
+        await Assert.That(doc.RootElement.TryGetProperty("max_tokens", out _)).IsFalse();
+        await Assert.That(forkDoc.RootElement.GetProperty("max_completion_tokens").GetInt32()).IsEqualTo(9999);
         await Assert.That(doc.RootElement.GetProperty("messages").GetArrayLength()).IsEqualTo(1);
     }
 

@@ -26,7 +26,7 @@ public partial class WernstromService
                 .WithContextTypes(InteractionContextType.Guild, InteractionContextType.PrivateChannel)
                 .WithName(commandName)
                 .WithDescription("Rolls a random number.")
-                .AddOption("range", ApplicationCommandOptionType.String, "One or two numbers separated by a space or slash.", isRequired: false);
+                .AddOption("range", ApplicationCommandOptionType.String, "One positive number or a range such as 5/10, 5-10 or 5 10.", isRequired: false);
             await _discordClient.CreateGlobalApplicationCommandAsync(commandBuilder.Build()).ConfigureAwait(false);
 
             Logger.LogInformation("Created slash command: {CommandName}", commandName);
@@ -53,45 +53,32 @@ public partial class WernstromService
 
     private async Task RollCommandExecuted(SocketSlashCommand command)
     {
-        int lowerBound = 1;
-        int upperBound = 100;
-        var rangeOption = command.Data.Options.FirstOrDefault(o => o.Name == "range");
-        if (rangeOption != null)
+        var input = command.Data.Options.FirstOrDefault(o => o.Name == "range")?.Value?.ToString();
+        if (ParseRangeOption(input) is not { } range)
         {
-            var rangeString = rangeOption.Value.ToString();
-            if (!string.IsNullOrWhiteSpace(rangeString))
-            {
-                (lowerBound, upperBound) = ParseRangeOption(rangeString);
-            }
+            await command.RespondAsync("Ungültiger Bereich. Beispiele: 20, 5/10, 5-10 oder 5 10.", ephemeral: true);
+            return;
         }
 
-        int result = 0;
-        if (lowerBound == upperBound)
-            result = lowerBound;
-        else
-        {
-            var random = new Random();
-            result = random.Next(lowerBound, upperBound + 1);
-        }
+        var (lowerBound, upperBound) = range;
+        var result = Random.Shared.NextInt64(lowerBound, (long)upperBound + 1);
         await command.RespondAsync($"{MentionUtils.MentionUser(command.User.Id)} rolled a {result} ({lowerBound}-{upperBound})");
     }
 
-    private (int LowerBound, int UpperBound) ParseRangeOption(string rangeOption)
+    internal static (int LowerBound, int UpperBound)? ParseRangeOption(string? input)
     {
-        if (string.IsNullOrWhiteSpace(rangeOption))
-            throw new ArgumentException("Range option cannot be null or empty.", nameof(rangeOption));
+        if (input == null)
+            return (1, 100);
 
-        var parts = rangeOption.Split([' ', '-'], 2, StringSplitOptions.TrimEntries);
-        if (parts.Length == 1 && int.TryParse(parts[0], out int singleValue) && singleValue > 0)
-        {
-            return (1, singleValue);
-        }
-        else if (parts.Length == 2 && int.TryParse(parts[0], out int min) && int.TryParse(parts[1], out int max)
-            && min > 0 && max > 0 && min <= max)
-        {
+        var parts = input.Contains('/') || input.Contains('-')
+            ? input.Split(['/', '-'], StringSplitOptions.TrimEntries)
+            : input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1 && int.TryParse(parts[0], out var sides) && sides > 0)
+            return (1, sides);
+        if (parts.Length == 2 && int.TryParse(parts[0], out var min) && int.TryParse(parts[1], out var max)
+            && min > 0 && min <= max)
             return (min, max);
-        }
 
-        return (1, 100); // default range
+        return null;
     }
 }

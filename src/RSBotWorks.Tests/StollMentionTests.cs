@@ -28,6 +28,34 @@ public class StollMentionTests
     }
 
     [Test]
+    public async Task SanitizeBody_IgnoresQuotedMentionsBeforeResolvingNames()
+    {
+        var result = StollService.SanitizeBody($"  > <{Self}>\r\n> Stoll\r\n\r\nHallo!", Self,
+            _ => throw new InvalidOperationException("Quoted mentions must not be resolved."), out var selfMentioned);
+
+        await Assert.That(result).IsEqualTo("Hallo!");
+        await Assert.That(selfMentioned).IsFalse();
+    }
+
+    [Test]
+    public async Task SanitizeBody_PreservesMentionAfterQuotedLines()
+    {
+        var result = StollService.SanitizeBody($"> Zitat\\nNa {Self}?", Self, Resolve, out var selfMentioned);
+
+        await Assert.That(result).IsEqualTo("Na [[stoll]]?");
+        await Assert.That(selfMentioned).IsTrue();
+    }
+
+    [Test]
+    public async Task SanitizeBody_DiscardsEmptyReply()
+    {
+        var result = StollService.SanitizeBody($"> {Self}\n> Zitat\n\n  ", Self, Resolve, out var selfMentioned);
+
+        await Assert.That(result).IsNull();
+        await Assert.That(selfMentioned).IsFalse();
+    }
+
+    [Test]
     public async Task ReplaceMatrixMentions_DetectsSelfMention()
     {
         var result = StollService.ReplaceMatrixMentions($"Na <{Self}>, alles kalt auf der Sonne?", Self,

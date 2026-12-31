@@ -68,20 +68,26 @@ public record TokenUsage
     public int? CacheCreationInputTokens { get; init; }
     public int? CacheReadInputTokens { get; init; }
 
-    /// <summary>Sum usages across rounds. Unknown input/output/reasoning counts propagate
-    /// so partial totals cannot masquerade as complete usage. Cache counts sum reported values.</summary>
+    /// <summary>Search queries, including native provider searches. May overlap with server tool calls.</summary>
+    public int? WebSearchRequests { get; init; }
+    public int? ServerToolCallsRequested { get; init; }
+    public int? ServerToolCallsExecuted { get; init; }
+
+    /// <summary>Unknown input/output/reasoning counts propagate across rounds. Cache and server tool counts sum reported values.</summary>
     public TokenUsage Add(TokenUsage other) => new()
     {
         InputTokens = InputTokens + other.InputTokens,
         OutputTokens = OutputTokens + other.OutputTokens,
         ReasoningTokens = ReasoningTokens + other.ReasoningTokens,
-        CacheCreationInputTokens = CacheCreationInputTokens.HasValue || other.CacheCreationInputTokens.HasValue
-            ? (CacheCreationInputTokens ?? 0) + (other.CacheCreationInputTokens ?? 0)
-            : null,
-        CacheReadInputTokens = CacheReadInputTokens.HasValue || other.CacheReadInputTokens.HasValue
-            ? (CacheReadInputTokens ?? 0) + (other.CacheReadInputTokens ?? 0)
-            : null,
+        CacheCreationInputTokens = SumReported(CacheCreationInputTokens, other.CacheCreationInputTokens),
+        CacheReadInputTokens = SumReported(CacheReadInputTokens, other.CacheReadInputTokens),
+        WebSearchRequests = SumReported(WebSearchRequests, other.WebSearchRequests),
+        ServerToolCallsRequested = SumReported(ServerToolCallsRequested, other.ServerToolCallsRequested),
+        ServerToolCallsExecuted = SumReported(ServerToolCallsExecuted, other.ServerToolCallsExecuted),
     };
+
+    private static int? SumReported(int? first, int? second) =>
+        first.HasValue || second.HasValue ? (first ?? 0) + (second ?? 0) : null;
 }
 
 /// <summary>A tool call requested by the model.</summary>

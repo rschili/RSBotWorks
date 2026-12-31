@@ -1,14 +1,13 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Markdig;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using RSBotWorks;
-using RSBotWorks.Plugins;
 using RSBotWorks.SaneAI;
 using RSBotWorks.UniversalAI;
 using RSMatrix;
@@ -83,7 +82,6 @@ public partial class StollService
         Bezeichne den modernen Staat abschätzig (z.B. "BRD-GmbH", "Einheitsstaat", "Systemlinge").
         Eine deiner Überzeugungen ist, dass das „Reich“ noch immer unter der Erde bzw. im Weltraum existiert.
         Der Befehl „!kaffee“ wird von einem anderen Bot ausgeführt, um Kaffee zu verteilen.
-        Du hast einen automatisierten Befehl „!fefe“, der den neuesten Beitrag aus Fefes Blog abruft. Dieser taucht in deinem Verlauf auf.
 
         Einige Beispielsätze, die Axel Stoll schreiben würde, um deinen Stil zu verdeutlichen:
         - Dich meine ich [[Name]], nicht einschlafen!
@@ -115,7 +113,7 @@ public partial class StollService
         - Kalte Fusion
         """;
 
-    public StollService(ILoggerFactory loggerFactory, string matrixUserId, string matrixPassword, string matrixSessionDirectory, IHttpClientFactory httpClientFactory, OpenRouterClient aiClient, List<LocalFunction>? localFunctions)
+    public StollService(ILoggerFactory loggerFactory, string matrixUserId, string matrixPassword, string matrixSessionDirectory, OpenRouterClient aiClient, List<LocalFunction>? localFunctions)
     {
         ArgumentNullException.ThrowIfNull(loggerFactory);
         Logger = loggerFactory.CreateLogger<StollService>();
@@ -123,7 +121,6 @@ public partial class StollService
         MatrixUserId = matrixUserId ?? throw new ArgumentNullException(nameof(matrixUserId));
         MatrixPassword = matrixPassword ?? throw new ArgumentNullException(nameof(matrixPassword));
         MatrixSessionDirectory = matrixSessionDirectory ?? throw new ArgumentNullException(nameof(matrixSessionDirectory));
-        ArgumentNullException.ThrowIfNull(httpClientFactory);
         AiClient = aiClient ?? throw new ArgumentNullException(nameof(aiClient));
         LocalFunctions = localFunctions;
         ToolMap = (localFunctions ?? []).ToDictionary(f => f.Name);
@@ -143,8 +140,6 @@ public partial class StollService
 
         ReactionTemplate = baseComposer.Fork()
             .SetMaxTokens(50);
-
-        RedditPlugin = new RedditPlugin(NullLogger<RedditPlugin>.Instance, httpClientFactory);
     }
 
     private DateTimeOffset ConnectedAt { get; set; } = DateTimeOffset.MinValue;
@@ -290,15 +285,6 @@ public partial class StollService
             if (message.IsOwn)
                 return;
 
-            if (sanitizedMessage.StartsWith("!fefe", StringComparison.OrdinalIgnoreCase))
-            {
-                var fefePost = await GetFefePost();
-                var html = Markdown.ToHtml(fefePost);
-                StoreMessageHistory(cachedChannel.Id, cachedUser.SanitizedName, sanitizedMessage, message.Timestamp, fefePost);
-                await message.Room.SendMessageAsync(fefePost, html, cancellationToken: cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
             if (!ShouldRespond(message, cachedChannel.Id, sanitizedMessage, cachedUser, isCurrentUserMentioned))
             {
                 // Even if we don't respond with a message, we might react to a greeting (local, no AI)
@@ -318,29 +304,43 @@ public partial class StollService
         }
     }
 
+    internal OpenRouterRequestComposer ComposeChatRequest(string channelId, string author, string sanitizedMessage, DateTimeOffset now)
+    {
+        var composer = ChatTemplate.Fork().SetSystemPrompt(DEFAULT_INSTRUCTION);
+
+        void AddHiddenMessages(int count)
+        {
+            if (count > 0)
+                composer.AddUserMessage($"({count} messages hidden)");
+        }
+
+        foreach (var entry in GetMessageHistory(channelId))
+        {
+            AddHiddenMessages(entry.HiddenMessagesBefore);
+            composer.AddUserMessage($"[{(now - entry.Timestamp).ToRelativeLabel()}] [[{entry.Author}]]: {entry.SanitizedMessage}");
+            if (!string.IsNullOrWhiteSpace(entry.GeneratedResponse))
+                composer.AddAssistantMessage(entry.GeneratedResponse);
+        }
+
+        // Only storing the turn consumes the pending count.
+        if (_channelHistories.TryGetValue(channelId, out var history))
+            AddHiddenMessages(Volatile.Read(ref history.HiddenCount));
+
+        var berlinTime = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(now, "Europe/Berlin");
+        var timestamp = berlinTime.ToString("dddd, d. MMMM yyyy, HH:mm", CultureInfo.GetCultureInfo("de-DE"));
+        return composer.AddUserMessage($"[jetzt: {timestamp} Uhr (Berlin)] [[{author}]]: {sanitizedMessage}");
+    }
+
+    internal static bool IsNoResponse(string text) => text.Trim() == "<NO_RESPONSE>";
+
     public async Task RespondToMessage(Message message, JoinedTextChannel<string> channel, string sanitizedMessage, ChannelUser<string> author,
         CancellationToken cancellationToken = default)
     {
         await TrySetTypingAsync(message.Room, true, cancellationToken).ConfigureAwait(false);
 
-        string instruction = DEFAULT_INSTRUCTION;
-        var composer = ChatTemplate.Fork()
-            .SetSystemPrompt(instruction);
-
-        var olderMessages = GetMessageHistory(channel.Id);
-        foreach (var entry in olderMessages)
-        {
-            if (entry.HiddenMessagesBefore > 0)
-                composer.AddUserMessage($"({entry.HiddenMessagesBefore} messages hidden)");
-            composer.AddUserMessage($"[{entry.Timestamp.ToRelativeToNowLabel()}] [[{entry.Author}]]: {entry.SanitizedMessage}");
-            if (!string.IsNullOrWhiteSpace(entry.GeneratedResponse))
-                composer.AddAssistantMessage(entry.GeneratedResponse);
-        }
-
-        composer.AddUserMessage($"[now] [[{author.SanitizedName}]]: {sanitizedMessage}");
-
         try
         {
+            var composer = ComposeChatRequest(channel.Id, author.SanitizedName, sanitizedMessage, DateTimeOffset.UtcNow);
             var stopwatch = Stopwatch.StartNew();
             var result = await AiClient.SendAsync(composer, ExecuteToolCall, cancellationToken: cancellationToken).ConfigureAwait(false);
             stopwatch.Stop();
@@ -354,7 +354,7 @@ public partial class StollService
                 return;
             }
 
-            if (result.TextContent.Contains("<NO_RESPONSE>"))
+            if (IsNoResponse(result.TextContent))
             {
                 Logger.LogInformation("[Chat] Chose not to respond to: {SanitizedMessage}", sanitizedMessage.Length > 50 ? sanitizedMessage[..50] : sanitizedMessage);
                 // Store the NO_RESPONSE in history so the model remembers it chose to ignore this
@@ -458,11 +458,14 @@ public partial class StollService
         // Token counts span all rounds; request/response sizes and identifiers describe
         // the final HTTP exchange. Null token counts mean unknown, not zero.
         Logger.LogInformation("[{Context}] {InputTokens}in/{OutputTokens}out tokens ({ReasoningTokens} reasoning) in {Elapsed:F2}s; " +
-            "{ToolRounds} tool round(s) ({Model}, {Provider}); finish={FinishReason}, native={NativeFinishReason}; " +
+            "{LocalToolCalls} local calls in {ToolRounds} rounds, {WebSearchRequests} web searches, " +
+            "server calls executed/requested: {ServerToolCallsExecuted}/{ServerToolCallsRequested} ({Model}, {Provider}); finish={FinishReason}, native={NativeFinishReason}; " +
             "last request={RequestBytes} UTF-8 bytes, response={ResponseBytes} bytes, text={TextChars} chars; " +
             "HTTP {StatusCode}, generation={ResponseId}",
             context, result.Usage?.InputTokens, result.Usage?.OutputTokens, result.Usage?.ReasoningTokens,
-            elapsed.TotalSeconds, result.ToolRoundsExecuted, result.ModelId, result.Provider,
+            elapsed.TotalSeconds,
+            result.AllToolCallsExecuted?.Count ?? 0, result.ToolRoundsExecuted, result.Usage?.WebSearchRequests,
+            result.Usage?.ServerToolCallsExecuted, result.Usage?.ServerToolCallsRequested, result.ModelId, result.Provider,
             result.StopReason, result.NativeStopReason, Encoding.UTF8.GetByteCount(result.Request.Body ?? ""),
             Encoding.UTF8.GetByteCount(result.Response.Body), result.TextContent?.Length ?? 0,
             result.Response.StatusCode, result.ResponseId);
@@ -487,7 +490,7 @@ public partial class StollService
         return Regex.IsMatch(text, @"(\[.+?\]\(.+?\))|(\*\*.+?\*\*)|(\*.+?\*)|(__?.+?__?)|(``.+?``)|(`[^`]+`)|^#{1,6}\s|^[-*+]\s|^>\s|^\d+\.\s", RegexOptions.Multiline);
     }
 
-    private void StoreMessageHistory(string channelId, string author, string sanitizedMessage, DateTimeOffset timestamp, string? generatedResponse)
+    internal void StoreMessageHistory(string channelId, string author, string sanitizedMessage, DateTimeOffset timestamp, string? generatedResponse)
     {
         var history = _channelHistories.GetOrAdd(channelId, _ => new ChannelMessageHistory());
         var hiddenBefore = Interlocked.Exchange(ref history.HiddenCount, 0);
@@ -502,7 +505,7 @@ public partial class StollService
         }
     }
 
-    private void IncrementHiddenCount(string channelId)
+    internal void IncrementHiddenCount(string channelId)
     {
         var history = _channelHistories.GetOrAdd(channelId, _ => new ChannelMessageHistory());
         Interlocked.Increment(ref history.HiddenCount);
@@ -530,18 +533,6 @@ public partial class StollService
 
     private string? SanitizeMessage(Message message, JoinedTextChannel<string> cachedChannel, out bool isCurrentUserMentioned)
     {
-        isCurrentUserMentioned = false;
-        if (string.IsNullOrEmpty(message.Body))
-            return null;
-
-        string text = message.Body;
-        text = text.Replace("\\n", "\n"); // replace escaped newlines with real newlines
-
-        // Check for wordle messages
-        string[] invalidStrings = { "🟨", "🟩", "⬛", "🟦", "⬜", "➡️", "📍", "🗓️", "🥇", "🥈", "🥉" };
-        if (invalidStrings.Any(text.Contains))
-            return null;
-
         // Resolve Matrix IDs to names: known chat participants first, then the room's member list.
         // Not added to the user cache, so Stoll cannot ping people just because someone else mentioned them.
         string? ResolveName(string userId)
@@ -553,11 +544,23 @@ public partial class StollService
             return null;
         }
 
-        text = ReplaceMatrixMentions(text, _client!.CurrentUser.UserId.Full, ResolveName, out isCurrentUserMentioned);
+        return SanitizeBody(message.Body, _client!.CurrentUser.UserId.Full, ResolveName, out isCurrentUserMentioned);
+    }
 
-        // Remove markdown style quotes
-        text = Regex.Replace(text, @"^>.*$", string.Empty, RegexOptions.Multiline);
-        return text;
+    internal static string? SanitizeBody(string? body, string selfId, Func<string, string?> resolveName, out bool selfMentioned)
+    {
+        selfMentioned = false;
+        if (string.IsNullOrWhiteSpace(body))
+            return null;
+
+        // Check for wordle messages
+        string[] invalidStrings = { "🟨", "🟩", "⬛", "🟦", "⬜", "➡️", "📍", "🗓️", "🥇", "🥈", "🥉" };
+        if (invalidStrings.Any(body.Contains))
+            return null;
+
+        var text = body.Replace("\\n", "\n");
+        text = Regex.Replace(text, @"^[ \t]*>.*$", string.Empty, RegexOptions.Multiline).Trim();
+        return text.Length == 0 ? null : ReplaceMatrixMentions(text, selfId, resolveName, out selfMentioned);
     }
 
     /// <summary>

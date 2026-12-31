@@ -164,7 +164,7 @@ public partial class WernstromService
 
             LogAiResult("Reaction", result, stopwatch.Elapsed);
 
-            var reaction = result.TextContent;
+            var reaction = result.TextContent?.Trim();
             if (string.IsNullOrEmpty(reaction))
             {
                 Logger.LogWarning("AI did not return a reaction for the message: {Message}", arg.Content.Substring(0, Math.Min(arg.Content.Length, 100)));

@@ -164,7 +164,7 @@ public class OpenRouterClient
             && element.TryGetProperty(name, out var value)
             && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    private static int? GetTokenCount(JsonElement element, string name)
+    private static int? GetCount(JsonElement element, string name)
         => element.ValueKind == JsonValueKind.Object
             && element.TryGetProperty(name, out var value)
             && value.ValueKind == JsonValueKind.Number
@@ -239,21 +239,25 @@ public class OpenRouterClient
                 if (usageElement.TryGetProperty("prompt_tokens_details", out var ptd)
                     && ptd.ValueKind == JsonValueKind.Object)
                 {
-                    cachedTokens = GetTokenCount(ptd, "cached_tokens");
-                    cacheWriteTokens = GetTokenCount(ptd, "cache_write_tokens");
+                    cachedTokens = GetCount(ptd, "cached_tokens");
+                    cacheWriteTokens = GetCount(ptd, "cache_write_tokens");
                 }
 
                 int? reasoningTokens = null;
                 if (usageElement.TryGetProperty("completion_tokens_details", out var ctd))
-                    reasoningTokens = GetTokenCount(ctd, "reasoning_tokens");
+                    reasoningTokens = GetCount(ctd, "reasoning_tokens");
 
+                usageElement.TryGetProperty("server_tool_use_details", out var serverTools);
                 usage = new TokenUsage
                 {
-                    InputTokens = GetTokenCount(usageElement, "prompt_tokens"),
-                    OutputTokens = GetTokenCount(usageElement, "completion_tokens"),
+                    InputTokens = GetCount(usageElement, "prompt_tokens"),
+                    OutputTokens = GetCount(usageElement, "completion_tokens"),
                     ReasoningTokens = reasoningTokens,
                     CacheReadInputTokens = cachedTokens,
                     CacheCreationInputTokens = cacheWriteTokens,
+                    WebSearchRequests = GetCount(serverTools, "web_search_requests"),
+                    ServerToolCallsRequested = GetCount(serverTools, "tool_calls_requested"),
+                    ServerToolCallsExecuted = GetCount(serverTools, "tool_calls_executed"),
                 };
             }
 

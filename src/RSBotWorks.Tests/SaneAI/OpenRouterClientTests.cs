@@ -222,6 +222,7 @@ public class OpenRouterClientTests
                 }
             ],
             "usage": { "prompt_tokens": 50, "completion_tokens": 30, "total_tokens": 80,
+                "server_tool_use_details": { "web_search_requests": 2, "tool_calls_requested": 3, "tool_calls_executed": 1 },
                 "completion_tokens_details": { "reasoning_tokens": 12 } }
         }
         """));
@@ -238,6 +239,7 @@ public class OpenRouterClientTests
                 }
             ],
             "usage": { "prompt_tokens": 80, "completion_tokens": 15, "total_tokens": 95,
+                "server_tool_use_details": { "web_search_requests": 1 },
                 "completion_tokens_details": { "reasoning_tokens": 4 } }
         }
         """;
@@ -271,6 +273,9 @@ public class OpenRouterClientTests
         await Assert.That(result.Usage!.InputTokens).IsEqualTo(130);
         await Assert.That(result.Usage!.OutputTokens).IsEqualTo(45);
         await Assert.That(result.Usage!.ReasoningTokens).IsEqualTo(16);
+        await Assert.That(result.Usage.WebSearchRequests).IsEqualTo(3);
+        await Assert.That(result.Usage.ServerToolCallsRequested).IsEqualTo(3);
+        await Assert.That(result.Usage.ServerToolCallsExecuted).IsEqualTo(1);
         await Assert.That(result.ResponseId).IsEqualTo("gen-final");
         await Assert.That(result.Provider).IsEqualTo("Anthropic");
         await Assert.That(result.NativeStopReason).IsEqualTo("end_turn");
@@ -292,6 +297,7 @@ public class OpenRouterClientTests
         {
             "id": "g1", "object": "chat.completion", "created": 1, "model": "m",
             "choices": [{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+                "reasoning_details":[{"type":"reasoning.encrypted","data":"opaque-data","index":0}],
                 "tool_calls":[{"id":"call_xyz","type":"function","function":{"name":"do_thing","arguments":"{}"}}]}}],
             "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
         }
@@ -320,6 +326,7 @@ public class OpenRouterClientTests
         // user + assistant(tool_calls) + tool result
         await Assert.That(messages.GetArrayLength()).IsEqualTo(3);
         await Assert.That(messages[1].GetProperty("role").GetString()).IsEqualTo("assistant");
+        await Assert.That(messages[1].GetProperty("reasoning_details")[0].GetProperty("data").GetString()).IsEqualTo("opaque-data");
         await Assert.That(messages[1].GetProperty("tool_calls")[0].GetProperty("id").GetString()).IsEqualTo("call_xyz");
         await Assert.That(messages[2].GetProperty("role").GetString()).IsEqualTo("tool");
         await Assert.That(messages[2].GetProperty("tool_call_id").GetString()).IsEqualTo("call_xyz");
@@ -393,6 +400,8 @@ public class OpenRouterClientTests
         var result = await client.SendAsync(composer);
 
         await Assert.That(result.TextContent).IsEqualTo("Here are the latest results...");
+        await Assert.That(result.Usage!.WebSearchRequests).IsEqualTo(2);
+        await Assert.That(result.Usage.ServerToolCallsExecuted).IsEqualTo(2);
         await Assert.That(result.HasToolCalls).IsFalse();
         await Assert.That(result.StopReason).IsEqualTo("stop");
     }

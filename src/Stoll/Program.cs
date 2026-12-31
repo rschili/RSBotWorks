@@ -29,7 +29,6 @@ using var serviceProvider = services.BuildServiceProvider();
 var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
 
 var executor = new DefaultHttpExecutor(httpClientFactory);
-//var aiClient = new AnthropicClient(config.ClaudeApiKey, executor);
 var aiClient = new OpenRouterClient(config.OpenRouterApiKey, executor);
 
 List<LocalFunction> functions = [];
@@ -44,7 +43,7 @@ TextPlugin textPlugin = new();
 functions.AddRange(LocalFunction.FromObject(textPlugin));
 
 StollService stoll = new(serviceProvider.GetRequiredService<ILoggerFactory>(),
-    config.MatrixUserId, config.MatrixPassword, Path.GetFullPath(Path.Combine(dbDirectory, "matrix-session")), httpClientFactory, aiClient, functions);
+    config.MatrixUserId, config.MatrixPassword, Path.GetFullPath(Path.Combine(dbDirectory, "matrix-session")), aiClient, functions);
 
 using var shutdown = new CancellationTokenSource();
 ConsoleCancelEventHandler cancelHandler = (_, args) =>

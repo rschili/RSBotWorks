@@ -29,7 +29,7 @@ Keep the existing resume-first flow. Pass the optional recovery key to both `Res
 ## Implementation and checks
 
 - [x] Log `EncryptionState` and `HasRecoveryKey` after connecting. The latter reports server configuration, not whether the operator has a copy.
-- [ ] Add optional configuration in `src/Stoll/Config.cs`. The current loader requires every entry in `EnvVar`.
+- [ ] Read `MATRIX_RECOVERY_KEY` as an optional environment variable in `src/Stoll/Config.cs`.
 - [ ] Add the explicit provisioning path in `src/Stoll/Program.cs` and update connection handling in `src/Stoll/StollService.cs`. Terminal startup errors currently get logged and swallowed.
 - [ ] Test provisioning and recovery with a disposable account. Verify encrypted replies, restart with the same store, then start with an empty store and the same recovery key. Check that the device ID changes and the account identity stays the same.
 - [ ] Check missing and incorrect keys, noninteractive provisioning and unchanged plaintext behavior. Confirm that logs never contain the recovery key.

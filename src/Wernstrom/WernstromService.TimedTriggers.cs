@@ -129,7 +129,13 @@ public partial class WernstromService
             return;
         }
 
-        var outputChannel = await DiscordClient.GetChannelAsync(Config.BrueckeId).ConfigureAwait(false);
+        if (Config.BrueckeId is not ulong channelId)
+        {
+            Logger.LogWarning("No channel configured for the good morning message.");
+            return;
+        }
+
+        var outputChannel = await DiscordClient.GetChannelAsync(channelId).ConfigureAwait(false);
         if (outputChannel == null || outputChannel is not ITextChannel outputTextChannel)
         {
             Logger.LogError("Failed to get text channel for sending good morning message");

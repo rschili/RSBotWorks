@@ -25,7 +25,7 @@ namespace RSBotWorks.SaneAI;
 public sealed class OpenRouterRequestComposer
 {
     private readonly object _lock = new();
-    private JsonObject _root;           // top-level JSON (model, max_tokens, temperature, reasoning, etc.)
+    private JsonObject _root;
     private List<JsonNode> _messages;
     private List<ToolDefinition> _tools;
     private string? _systemPrompt;
@@ -39,7 +39,7 @@ public sealed class OpenRouterRequestComposer
         _root = new JsonObject();
         _messages = [];
         _tools = [];
-        _root["max_tokens"] = 4096;
+        SetMaxTokens(4096);
     }
 
     private OpenRouterRequestComposer(JsonObject root, List<JsonNode> messages,
@@ -68,7 +68,7 @@ public sealed class OpenRouterRequestComposer
 
     public OpenRouterRequestComposer SetMaxTokens(int maxTokens)
     {
-        _root["max_tokens"] = maxTokens;
+        _root["max_completion_tokens"] = maxTokens;
         return this;
     }
 

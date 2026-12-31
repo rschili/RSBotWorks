@@ -170,7 +170,10 @@ public partial class WernstromService
             pendingSelfReactions.Clear();
 
             var user = ResolveChannelUser(message.Author, channel);
-            text.Append('[').Append(FormatTimestamp(message.Timestamp, referenceTime)).Append("] [[")
+            var timestamp = i == entries.Count - 1
+                ? FormatTriggerTimestamp(message.Timestamp)
+                : FormatTimestamp(message.Timestamp, referenceTime);
+            text.Append('[').Append(timestamp).Append("] [[")
                 .Append(user.SanitizedName).Append("]]");
             var replyContext = FormatReplyContext(message, channel);
             if (replyContext != null)
@@ -319,6 +322,7 @@ public partial class WernstromService
     }
 
     private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+    private static readonly CultureInfo GermanCulture = CultureInfo.GetCultureInfo("de-DE");
 
     /// <summary>Single-line excerpt of a replied-to message, truncated with an ellipsis.</summary>
     internal static string CreateReplySnippet(string text)
@@ -343,6 +347,13 @@ public partial class WernstromService
         var reference = TimeZoneInfo.ConvertTime(referenceTime, BotTimeZone);
         var format = local.Date == reference.Date ? "HH:mm" : "dd.MM. HH:mm";
         return local.ToString(format, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Detailed German local time for the triggering message. History keeps the shorter cache-stable format.</summary>
+    internal static string FormatTriggerTimestamp(DateTimeOffset timestamp)
+    {
+        var local = TimeZoneInfo.ConvertTime(timestamp, BotTimeZone);
+        return local.ToString("dddd, d. MMMM yyyy HH:mm", GermanCulture);
     }
 
     private static bool IsNoResponseMarker(IEmote emote) => emote.Name?.Contains(NoReactionEmoji) == true;

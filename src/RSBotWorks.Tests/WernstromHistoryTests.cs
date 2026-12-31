@@ -109,6 +109,13 @@ public class WernstromHistoryTests
     }
 
     [Test]
+    public async Task FormatTriggerTimestamp_IncludesBerlinDayAndYear()
+    {
+        var timestamp = new DateTimeOffset(2025, 12, 31, 23, 30, 0, TimeSpan.Zero);
+        await Assert.That(WernstromService.FormatTriggerTimestamp(timestamp)).IsEqualTo("Donnerstag, 1. Januar 2026 00:30");
+    }
+
+    [Test]
     public async Task FormatTimestamp_AbsoluteAndDateOnlyForOtherDays()
     {
         // 09:00 UTC = 10:00 Berlin (CET)

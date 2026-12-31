@@ -15,7 +15,12 @@ public class WernstromDiagnosticsTests
         using var service = CreateService(logger);
         var result = CreateResult("visible-answer-marker") with
         {
-            Usage = new TokenUsage { InputTokens = 120, OutputTokens = 50, ReasoningTokens = 40 },
+            Usage = new TokenUsage
+            {
+                InputTokens = 120, OutputTokens = 50, ReasoningTokens = 40,
+                WebSearchRequests = 4, ServerToolCallsRequested = 3, ServerToolCallsExecuted = 2
+            },
+            AllToolCallsExecuted = [new ToolCall { Name = "weather", Id = "call1", ArgumentsJson = "{}" }],
             ModelId = "anthropic/claude-opus-5.5",
             Provider = "Anthropic",
             ResponseId = "gen-123",
@@ -39,6 +44,10 @@ public class WernstromDiagnosticsTests
         await Assert.That((string)fields["FinishReason"]!).IsEqualTo("stop");
         await Assert.That((string)fields["NativeFinishReason"]!).IsEqualTo("end_turn");
         await Assert.That((int)fields["ToolRounds"]!).IsEqualTo(1);
+        await Assert.That((int)fields["LocalToolCalls"]!).IsEqualTo(1);
+        await Assert.That((int)fields["WebSearchRequests"]!).IsEqualTo(4);
+        await Assert.That((int)fields["ServerToolCallsRequested"]!).IsEqualTo(3);
+        await Assert.That((int)fields["ServerToolCallsExecuted"]!).IsEqualTo(2);
         await Assert.That((int)fields["StatusCode"]!).IsEqualTo(200);
         await Assert.That((int)fields["TextChars"]!).IsEqualTo(result.TextContent!.Length);
         await Assert.That((int)fields["RequestBytes"]!).IsEqualTo(Encoding.UTF8.GetByteCount(result.Request.Body!));
